@@ -1,85 +1,280 @@
-
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../core/db/db';
+import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import '../core/engine/AudioManager'; // Initialize the DOM listener
+import { db } from '../core/db/db';
+import { AudioManager } from '../core/engine/AudioManager';
+import { useBeatsCatalog, createBeatAudioSource, BEAT_CATEGORIES } from '../core/hooks/useBeatsCatalog';
+import type { Beat, BeatCategory } from '../core/types';
 
 export function BeatsLibrary() {
   const navigate = useNavigate();
-  const beats = useLiveQuery(() => db.beats.toArray());
+  const { beats } = useBeatsCatalog();
 
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const [search, setSearch] = useState('');
+  const [activeCategory, setActiveCategory] = useState<'Todos' | BeatCategory>('Todos');
+  const [uploadCategory, setUploadCategory] = useState<BeatCategory>('Meus Beats');
+  const [playingId, setPlayingId] = useState<string | null>(null);
 
-    const id = `beat_${Date.now()}`;
-    await db.beats.add({
-      id,
-      name: file.name.replace(/\.[^/.]+$/, ""),
-      filename: file.name,
-      duration: 0, // Simplified for MVP
-      createdAt: Date.now(),
-      audioData: file
-    });
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const revokeRef = useRef<(() => void) | null>(null);
+
+  const stopPlayback = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (revokeRef.current) {
+      revokeRef.current();
+      revokeRef.current = null;
+    }
+    setPlayingId(null);
   };
 
-  const handleDelete = async (id: string) => {
-    if (confirm('Remover este beat?')) {
-      await db.beats.delete(id);
+  useEffect(() => {
+    return () => stopPlayback();
+  }, []);
+
+  const togglePlay = (beat: Beat) => {
+    if (playingId === beat.id) {
+      stopPlayback();
+      return;
+    }
+    stopPlayback();
+
+    const source = createBeatAudioSource(beat);
+    revokeRef.current = source.revoke ?? null;
+    const audio = new Audio(source.src);
+    audio.loop = true;
+    AudioManager.register(audio);
+    audio.onended = () => setPlayingId(null);
+    audio.play().catch(() => {});
+    audioRef.current = audio;
+    setPlayingId(beat.id);
+  };
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const id = `beat_${Date.now()}_${i}`;
+      await db.beats.add({
+        id,
+        name: file.name.replace(/\.[^/.]+$/, ''),
+        filename: file.name,
+        category: uploadCategory,
+        duration: 0,
+        createdAt: Date.now() + i,
+        audioData: file,
+        isFactory: false,
+      });
+    }
+    e.target.value = '';
+  };
+
+  const handleDelete = async (beat: Beat) => {
+    if (beat.isFactory) return;
+    if (confirm(`Remover "${beat.name}"?`)) {
+      if (playingId === beat.id) stopPlayback();
+      await db.beats.delete(beat.id);
     }
   };
 
+  const filteredBeats = beats.filter(b => {
+    const matchesCat = activeCategory === 'Todos' || b.category === activeCategory;
+    const q = search.trim().toLowerCase();
+    if (!q) return matchesCat;
+    const hay = `${b.name} ${b.category || ''} ${(b.tags || []).join(' ')}`.toLowerCase();
+    return matchesCat && hay.includes(q);
+  });
+
   return (
-    <div className="max-w-2xl mx-auto w-full p-4 md:p-8 pt-12">
-      <button onClick={() => navigate(-1)} className="text-gray hover:text-white mb-8 text-sm font-display tracking-widest uppercase">
-        ← Voltar
+    <div
+      className="max-w-3xl mx-auto w-full p-4 md:p-8 pt-10 pb-24"
+      style={{ color: 'var(--color-offwhite)' }}
+    >
+      <button
+        onClick={() => navigate('/')}
+        className="mb-6 text-sm font-display tracking-widest uppercase transition-colors"
+        style={{ color: 'var(--color-gray)' }}
+        onMouseEnter={e => ((e.currentTarget as HTMLElement).style.color = 'var(--color-offwhite)')}
+        onMouseLeave={e => ((e.currentTarget as HTMLElement).style.color = 'var(--color-gray)')}
+      >
+        ← VOLTAR PARA HOME
       </button>
 
-      <h1 className="text-4xl md:text-5xl font-display mb-8 uppercase text-acid border-b-2 border-acid pb-4">
-        BEATS
-      </h1>
+      <div
+        className="flex flex-col md:flex-row md:items-end justify-between gap-2 mb-6 pb-4"
+        style={{ borderBottom: '2px solid var(--color-acid)' }}
+      >
+        <h1 className="text-4xl md:text-5xl font-display uppercase" style={{ color: 'var(--color-acid)' }}>
+          BIBLIOTECA DE BEATS
+        </h1>
+        <span className="font-display text-sm tracking-widest uppercase" style={{ color: 'var(--color-gray)' }}>
+          {beats.length} BEATS PRONTOS
+        </span>
+      </div>
 
-      <div className="mb-8 border-2 border-gray border-dashed p-8 text-center hover:border-offwhite transition-colors cursor-pointer relative">
-        <input 
-          type="file" 
-          accept="audio/*" 
-          onChange={handleUpload}
-          className="absolute inset-0 opacity-0 cursor-pointer"
-        />
-        <div className="text-2xl font-display text-gray uppercase">
-          + Importar Beat (MP3/WAV)
+      {/* Upload Box */}
+      <div className="mb-6 flex flex-col md:flex-row gap-3">
+        <div
+          className="flex-1 p-5 text-center transition-colors cursor-pointer relative"
+          style={{ border: '2px dashed var(--color-gray)' }}
+          onMouseEnter={e => ((e.currentTarget as HTMLElement).style.borderColor = 'var(--color-acid)')}
+          onMouseLeave={e => ((e.currentTarget as HTMLElement).style.borderColor = 'var(--color-gray)')}
+        >
+          <input
+            type="file"
+            accept="audio/*"
+            multiple
+            onChange={handleUpload}
+            className="absolute inset-0 opacity-0 cursor-pointer"
+          />
+          <div className="text-lg font-display uppercase" style={{ color: 'var(--color-offwhite)' }}>
+            + IMPORTAR BEATS EXTRAS (MP3 / WAV / OPUS)
+          </div>
+          <div className="text-xs mt-1" style={{ color: 'var(--color-gray)' }}>
+            Salvo localmente neste navegador (IndexedDB)
+          </div>
+        </div>
+
+        <div className="flex flex-col justify-center gap-1 md:w-52">
+          <label className="text-xs font-display uppercase tracking-wider" style={{ color: 'var(--color-gray)' }}>
+            Categoria ao importar
+          </label>
+          <select
+            value={uploadCategory}
+            onChange={e => setUploadCategory(e.target.value as BeatCategory)}
+            className="p-3 font-display text-sm uppercase outline-none"
+            style={{
+              backgroundColor: 'var(--color-background)',
+              border: '2px solid var(--color-gray)',
+              color: 'var(--color-offwhite)',
+            }}
+          >
+            {BEAT_CATEGORIES.filter(c => c !== 'Todos').map(c => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
-      <div className="flex flex-col gap-4">
-        {beats?.map(beat => {
-          const audioUrl = URL.createObjectURL(beat.audioData);
-          const displayName = beat.filename ? beat.filename.split('/').pop() : beat.name;
-          
+      {/* Search + Random */}
+      <div className="flex gap-2 mb-4">
+        <input
+          type="text"
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="BUSCAR BEAT, ALDEIA, COLISEU, RACIONAIS, TRAP..."
+          className="flex-1 bg-transparent p-3 font-display text-lg uppercase outline-none"
+          style={{ border: '2px solid var(--color-gray)', color: 'var(--color-offwhite)' }}
+          onFocus={e => (e.target.style.borderColor = 'var(--color-acid)')}
+          onBlur={e => (e.target.style.borderColor = 'var(--color-gray)')}
+        />
+        <button
+          onClick={() => {
+            if (filteredBeats.length === 0) return;
+            const pick = filteredBeats[Math.floor(Math.random() * filteredBeats.length)];
+            togglePlay(pick);
+          }}
+          className="px-5 font-display text-sm uppercase transition-colors shrink-0"
+          style={{ border: '2px solid var(--color-acid)', color: 'var(--color-acid)' }}
+        >
+          SORTEAR
+        </button>
+      </div>
+
+      {/* Category Chips */}
+      <div className="flex gap-2 overflow-x-auto pb-3 mb-6">
+        {BEAT_CATEGORIES.map(cat => {
+          const active = activeCategory === cat;
+          const count = cat === 'Todos' ? beats.length : beats.filter(b => b.category === cat).length;
           return (
-            <div key={beat.id} className="border-2 border-offwhite p-4 flex flex-col md:flex-row justify-between items-center gap-4">
-              <div className="font-display text-xl uppercase truncate flex-1 w-full" title={displayName}>{displayName}</div>
-              
-              <div className="flex items-center gap-4 w-full md:w-auto justify-end">
-                <audio 
-                  src={audioUrl} 
-                  controls 
-                  className="h-10 max-w-[200px] md:max-w-xs"
-                />
-                <button 
-                  onClick={() => handleDelete(beat.id)}
-                  className="text-red hover:text-white font-display text-xl"
-                  title="Excluir"
+            <button
+              key={cat}
+              onClick={() => setActiveCategory(cat)}
+              className="px-3 py-2 font-display text-xs uppercase whitespace-nowrap transition-colors shrink-0"
+              style={{
+                border: `2px solid ${active ? 'var(--color-acid)' : 'var(--color-gray)'}`,
+                backgroundColor: active ? 'var(--color-acid)' : 'transparent',
+                color: active ? 'var(--color-background)' : 'var(--color-offwhite)',
+              }}
+            >
+              {cat} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* List */}
+      <div className="flex flex-col gap-3">
+        {filteredBeats.map(beat => {
+          const isPlaying = playingId === beat.id;
+          return (
+            <div
+              key={beat.id}
+              onClick={() => togglePlay(beat)}
+              className="p-4 flex justify-between items-center gap-4 cursor-pointer transition-colors"
+              style={{
+                border: `2px solid ${isPlaying ? 'var(--color-acid)' : 'var(--color-offwhite)'}`,
+                backgroundColor: isPlaying ? 'rgba(245,230,0,0.08)' : 'transparent',
+              }}
+            >
+              <div className="flex items-center gap-4 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    togglePlay(beat);
+                  }}
+                  className="w-11 h-11 shrink-0 font-display text-lg flex items-center justify-center"
+                  style={{
+                    border: `2px solid ${isPlaying ? 'var(--color-acid)' : 'var(--color-gray)'}`,
+                    backgroundColor: isPlaying ? 'var(--color-acid)' : 'transparent',
+                    color: isPlaying ? 'var(--color-background)' : 'var(--color-offwhite)',
+                  }}
+                >
+                  {isPlaying ? '⏸' : '▶'}
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="font-display text-lg md:text-xl uppercase truncate"
+                    style={{ color: isPlaying ? 'var(--color-acid)' : 'var(--color-offwhite)' }}
+                    title={beat.name}
+                  >
+                    {beat.name}
+                  </div>
+                  <div className="flex items-center gap-2 text-xs uppercase tracking-wider mt-0.5" style={{ color: 'var(--color-gray)' }}>
+                    <span>{beat.category || 'Beat'}</span>
+                    <span>•</span>
+                    <span>{beat.isFactory ? 'NATIVO' : 'IMPORTADO'}</span>
+                  </div>
+                </div>
+              </div>
+
+              {!beat.isFactory && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    handleDelete(beat);
+                  }}
+                  className="px-3 py-1 font-display text-lg shrink-0"
+                  style={{ color: 'var(--color-red)', border: '1px solid var(--color-red)' }}
+                  title="Excluir beat importado"
                 >
                   X
                 </button>
-              </div>
+              )}
             </div>
           );
         })}
-        {beats?.length === 0 && (
-          <div className="text-center text-gray p-8 border-2 border-gray">
-            NENHUM BEAT ADICIONADO
+
+        {filteredBeats.length === 0 && (
+          <div className="text-center p-8 font-display text-xl" style={{ border: '2px solid var(--color-gray)', color: 'var(--color-gray)' }}>
+            NENHUM BEAT NESTA CATEGORIA / BUSCA
           </div>
         )}
       </div>

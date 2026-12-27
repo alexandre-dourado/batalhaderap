@@ -110,6 +110,27 @@
         "deploy.yml: Adicionado VITE_BASE_PATH para build correto no GitHub Pages.",
         "Comitado seedBeats.ts (v8) e os 32 arquivos .opus que faltavam no repositório."
       ]
+    },
+    {
+      "date": "2026-09-29",
+      "session": "Fase 7 - Global Audio Manager",
+      "changes": [
+        "AudioManager.ts: Criado singleton global para rastrear audios",
+        "App.tsx: Listener global",
+        "BattleLive.tsx / BeatsLibrary.tsx: Usando beat.filename nas listagens em vez de name"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "session": "Fase 8 - Catálogo Nativo Instantâneo (107 Beats Categorizados) + Novo Projeto beats-catalogo",
+      "changes": [
+        "Deduplicados os 154 arquivos de public/beats/ para os 107 beats únicos (-47 duplicatas / -142.39 MB) com slugs ASCII limpos.",
+        "Criado src/data/beatsCatalog.json com títulos limpos e 5 categorias práticas (Batalhas, Racionais & Nacional, Boom Bap & Clássicos, Trap, Drill & Funk).",
+        "Criado hook híbrido useBeatsCatalog.ts: lista os 107 beats nativos em 0ms via streaming direto (/beats/*.opus) somados aos beats customizados do IndexedDB, eliminando a falha do seed bloqueante de 105 MB.",
+        "Atualizados BattleLive.tsx e BeatsLibrary.tsx com filtros de categoria, busca por tags e botão SORTEAR, além de botão direto para Biblioteca de Beats na Home.tsx.",
+        "Corrigidos BrowserRouter basename, metadados OpenGraph em index.html e headers Content-Type audio/ogg + SPA rewrites em vercel.json.",
+        "Criado projeto irmão standalone C:\\Alx\\AD26\\Projetos\\APPS_Portifolio\\beats-catalogo (BEATS // DECK DE BATALHA) com deck DJ, categorias, sorteio, edição/importação via IndexedDB e exportação JSON."
+      ]
     }
   ]
 }

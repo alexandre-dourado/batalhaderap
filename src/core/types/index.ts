@@ -44,11 +44,23 @@ export interface TournamentEvent {
   randomSeed?: number;
 }
 
+export type BeatCategory =
+  | 'Batalhas'
+  | 'Racionais & Nacional'
+  | 'Boom Bap & Clássicos'
+  | 'Trap'
+  | 'Drill & Funk'
+  | 'Meus Beats';
+
 export interface Beat {
   id: string;
   name: string;
   filename: string;
+  category?: BeatCategory;
+  tags?: string[];
   duration: number;
   createdAt: number;
-  audioData: Blob;
+  audioData?: Blob;
+  audioUrl?: string;
+  isFactory?: boolean;
 }

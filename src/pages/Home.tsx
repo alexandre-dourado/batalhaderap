@@ -167,6 +167,25 @@ export function Home() {
         </div>
       )}
 
+      {/* Direct Beats Library Button */}
+      <div className="w-full max-w-md mb-4">
+        <button
+          onClick={() => navigate('/beats')}
+          className="w-full font-display text-lg py-3 px-4 flex items-center justify-center gap-3 transition-colors uppercase"
+          style={{ border: '2px solid var(--color-acid)', color: 'var(--color-acid)', backgroundColor: 'transparent' }}
+          onMouseEnter={e => {
+            (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--color-acid)';
+            (e.currentTarget as HTMLElement).style.color = 'var(--color-background)';
+          }}
+          onMouseLeave={e => {
+            (e.currentTarget as HTMLElement).style.backgroundColor = 'transparent';
+            (e.currentTarget as HTMLElement).style.color = 'var(--color-acid)';
+          }}
+        >
+          BIBLIOTECA DE BEATS (107+ PRONTOS)
+        </button>
+      </div>
+
       {/* Footer actions */}
       <div className="flex gap-8 mt-4">
         <button

@@ -3,8 +3,9 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../core/db/db';
 import { advanceWinner } from '../core/engine/tournament';
 import { AudioManager } from '../core/engine/AudioManager';
+import { useBeatsCatalog, createBeatAudioSource, BEAT_CATEGORIES } from '../core/hooks/useBeatsCatalog';
 import { useState, useEffect, useRef } from 'react';
-import type { Beat } from '../core/types';
+import type { Beat, BeatCategory } from '../core/types';
 
 type RoundStep = 
   | 'IDLE_A' | 'COUNTDOWN_A' | 'ACTIVE_A' 
@@ -27,7 +28,7 @@ export function BattleLive() {
     return { event, battle, mcA, mcB };
   }, [id]);
 
-  const beats = useLiveQuery(() => db.beats.toArray(), []);
+  const { beats } = useBeatsCatalog();
 
   const getRoundTime = () => data?.event?.settings.roundTime || 30;
 
@@ -48,13 +49,14 @@ export function BattleLive() {
   const [beatPlaying, setBeatPlaying] = useState(false);
   const [beatVolume, setBeatVolume] = useState(0.7);
   const [showBeatPicker, setShowBeatPicker] = useState(false);
-  const [beatObjectUrl, setBeatObjectUrl] = useState<string | null>(null);
   const [beatSearch, setBeatSearch] = useState('');
+  const [beatCategory, setBeatCategory] = useState<'Todos' | BeatCategory>('Todos');
   const [previewBeatId, setPreviewBeatId] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const beatRevokeRef = useRef<(() => void) | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-  const previewObjectUrlRef = useRef<string | null>(null);
+  const previewRevokeRef = useRef<(() => void) | null>(null);
   const lastTimeRef = useRef<number>(0);
   const countdownIntervalRef = useRef<number | null>(null);
   const fadeIntervalRef = useRef<number | null>(null);
@@ -68,8 +70,13 @@ export function BattleLive() {
         previewAudioRef.current.pause();
         previewAudioRef.current = null;
       }
-      if (previewObjectUrlRef.current) {
-        URL.revokeObjectURL(previewObjectUrlRef.current);
+      if (previewRevokeRef.current) {
+        previewRevokeRef.current();
+        previewRevokeRef.current = null;
+      }
+      if (beatRevokeRef.current) {
+        beatRevokeRef.current();
+        beatRevokeRef.current = null;
       }
     };
   }, []);
@@ -80,13 +87,6 @@ export function BattleLive() {
       setTimeLeft(getRoundTime() || 30);
     }
   }, [data]);
-
-  // Cleanup audio object url on change
-  useEffect(() => {
-    return () => {
-      if (beatObjectUrl) URL.revokeObjectURL(beatObjectUrl);
-    };
-  }, [beatObjectUrl]);
 
   // Sync audio volume ONLY when not fading
   const targetVolumeRef = useRef<number>(beatVolume);
@@ -234,9 +234,9 @@ export function BattleLive() {
       previewAudioRef.current.pause();
       previewAudioRef.current = null;
     }
-    if (previewObjectUrlRef.current) {
-      URL.revokeObjectURL(previewObjectUrlRef.current);
-      previewObjectUrlRef.current = null;
+    if (previewRevokeRef.current) {
+      previewRevokeRef.current();
+      previewRevokeRef.current = null;
     }
     setPreviewBeatId(null);
   };
@@ -270,9 +270,9 @@ export function BattleLive() {
     }
     stopPreview();
     
-    const url = URL.createObjectURL(beat.audioData);
-    previewObjectUrlRef.current = url;
-    const audio = new Audio(url);
+    const source = createBeatAudioSource(beat);
+    previewRevokeRef.current = source.revoke ?? null;
+    const audio = new Audio(source.src);
     audio.volume = beatVolume;
     AudioManager.register(audio);
     audio.play().catch(() => {});
@@ -286,15 +286,18 @@ export function BattleLive() {
       audioRef.current.pause();
       audioRef.current = null;
     }
-    if (beatObjectUrl) URL.revokeObjectURL(beatObjectUrl);
+    if (beatRevokeRef.current) {
+      beatRevokeRef.current();
+      beatRevokeRef.current = null;
+    }
 
-    const url = URL.createObjectURL(beat.audioData);
-    setBeatObjectUrl(url);
+    const source = createBeatAudioSource(beat);
+    beatRevokeRef.current = source.revoke ?? null;
     setSelectedBeat(beat);
     setBeatPlaying(false);
     setShowBeatPicker(false);
 
-    const audio = new Audio(url);
+    const audio = new Audio(source.src);
     audio.volume = beatVolume;
     audio.loop = true;
     AudioManager.register(audio);
@@ -676,9 +679,9 @@ export function BattleLive() {
                     <div
                       className="font-display text-sm uppercase truncate p-2"
                       style={{ border: '1px solid var(--color-gray)', color: 'var(--color-acid)' }}
-                      title={selectedBeat.filename ? selectedBeat.filename.split('/').pop() : selectedBeat.name}
+                      title={selectedBeat.name}
                     >
-                      {selectedBeat.filename ? selectedBeat.filename.split('/').pop() : selectedBeat.name}
+                      {selectedBeat.name}
                     </div>
 
                     {/* Beat controls */}
@@ -911,86 +914,144 @@ export function BattleLive() {
               </button>
             </div>
 
-            {/* Search Bar */}
-            <div className="p-4 shrink-0" style={{ borderBottom: '2px solid var(--color-gray)' }}>
-              <input 
-                type="text" 
-                placeholder="BUSCAR BEAT..."
-                value={beatSearch}
-                onChange={e => setBeatSearch(e.target.value)}
-                className="w-full bg-transparent p-3 font-display text-xl uppercase outline-none transition-colors"
-                style={{
-                  border: '2px solid var(--color-gray)',
-                  color: 'var(--color-offwhite)'
-                }}
-                onFocus={e => e.target.style.borderColor = 'var(--color-acid)'}
-                onBlur={e => e.target.style.borderColor = 'var(--color-gray)'}
-              />
+            {/* Search Bar + Random Beat */}
+            <div className="p-4 shrink-0 flex flex-col gap-3" style={{ borderBottom: '2px solid var(--color-gray)' }}>
+              <div className="flex gap-2">
+                <input 
+                  type="text" 
+                  placeholder="BUSCAR BEAT, ALDEIA, RACIONAIS..."
+                  value={beatSearch}
+                  onChange={e => setBeatSearch(e.target.value)}
+                  className="flex-1 bg-transparent p-3 font-display text-lg uppercase outline-none transition-colors"
+                  style={{
+                    border: '2px solid var(--color-gray)',
+                    color: 'var(--color-offwhite)'
+                  }}
+                  onFocus={e => e.target.style.borderColor = 'var(--color-acid)'}
+                  onBlur={e => e.target.style.borderColor = 'var(--color-gray)'}
+                />
+                <button
+                  onClick={() => {
+                    const pool = beats.filter(b => {
+                      const matchesCat = beatCategory === 'Todos' || b.category === beatCategory;
+                      const q = beatSearch.trim().toLowerCase();
+                      if (!q) return matchesCat;
+                      const hay = `${b.name} ${b.category || ''} ${(b.tags || []).join(' ')}`.toLowerCase();
+                      return matchesCat && hay.includes(q);
+                    });
+                    if (pool.length > 0) {
+                      const randomBeat = pool[Math.floor(Math.random() * pool.length)];
+                      selectBeat(randomBeat);
+                    }
+                  }}
+                  className="px-4 font-display text-sm uppercase shrink-0 transition-colors"
+                  style={{ border: '2px solid var(--color-acid)', color: 'var(--color-acid)' }}
+                  title="Sortear um beat aleatório desta categoria"
+                >
+                  SORTEAR
+                </button>
+              </div>
+
+              {/* Category Chips */}
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {BEAT_CATEGORIES.map(cat => {
+                  const active = beatCategory === cat;
+                  const count = cat === 'Todos' ? beats.length : beats.filter(b => b.category === cat).length;
+                  if (cat === 'Meus Beats' && count === 0) return null;
+                  return (
+                    <button
+                      key={cat}
+                      onClick={() => setBeatCategory(cat)}
+                      className="px-3 py-1 font-display text-xs uppercase whitespace-nowrap transition-colors shrink-0"
+                      style={{
+                        border: `2px solid ${active ? 'var(--color-acid)' : 'var(--color-gray)'}`,
+                        backgroundColor: active ? 'var(--color-acid)' : 'transparent',
+                        color: active ? 'var(--color-background)' : 'var(--color-offwhite)',
+                      }}
+                    >
+                      {cat} ({count})
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Beat list */}
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              {beats && beats.length > 0 ? beats.filter(b => {
-                const searchName = b.filename ? b.filename.split('/').pop()! : b.name;
-                return searchName.toLowerCase().includes(beatSearch.toLowerCase());
-              }).map(beat => {
-                const displayName = beat.filename ? beat.filename.split('/').pop() : beat.name;
-                return (
-                <div key={beat.id} className="flex gap-2 w-full">
-                  <button
-                    onClick={(e) => togglePreview(beat, e)}
-                    className="p-4 font-display text-xl uppercase transition-all shrink-0 flex items-center justify-center"
-                    style={{
-                      border: `2px solid ${previewBeatId === beat.id ? 'var(--color-acid)' : 'var(--color-gray)'}`,
-                      color: previewBeatId === beat.id ? 'var(--color-acid)' : 'var(--color-offwhite)',
-                      backgroundColor: previewBeatId === beat.id ? 'rgba(245,230,0,0.05)' : 'transparent',
-                      width: '60px'
-                    }}
-                    onMouseEnter={e => {
-                      if (previewBeatId !== beat.id) (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-offwhite)';
-                    }}
-                    onMouseLeave={e => {
-                      if (previewBeatId !== beat.id) (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-gray)';
-                    }}
-                  >
-                    {previewBeatId === beat.id ? '⏸' : '▶'}
-                  </button>
-                  <button
-                    onClick={() => selectBeat(beat)}
-                    className="flex-1 text-left p-4 font-display text-xl uppercase transition-all flex justify-between items-center"
-                    style={{
-                      border: `2px solid ${selectedBeat?.id === beat.id ? 'var(--color-acid)' : 'var(--color-gray)'}`,
-                      color: selectedBeat?.id === beat.id ? 'var(--color-acid)' : 'var(--color-offwhite)',
-                      backgroundColor: selectedBeat?.id === beat.id ? 'rgba(245,230,0,0.05)' : 'transparent',
-                      overflow: 'hidden'
-                    }}
-                    onMouseEnter={e => {
-                      if (selectedBeat?.id !== beat.id) {
-                        (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-offwhite)';
-                      }
-                    }}
-                    onMouseLeave={e => {
-                      if (selectedBeat?.id !== beat.id) {
-                        (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-gray)';
-                      }
-                    }}
-                  >
-                    <span className="truncate pr-2" title={displayName}>{displayName}</span>
-                    {selectedBeat?.id === beat.id && <span className="shrink-0">✓</span>}
-                  </button>
-                </div>
-              )}) : (
-                <div className="text-center py-8" style={{ color: 'var(--color-gray)' }}>
-                  <p className="font-display text-xl mb-4">NENHUM BEAT IMPORTADO</p>
-                  <button
-                    onClick={() => { setShowBeatPicker(false); navigate('/beats'); }}
-                    className="font-display text-sm py-2 px-6"
-                    style={{ border: '2px solid var(--color-offwhite)', color: 'var(--color-offwhite)' }}
-                  >
-                    IR PARA BEATS
-                  </button>
-                </div>
-              )}
+              {(() => {
+                const filteredBeats = beats.filter(b => {
+                  const matchesCat = beatCategory === 'Todos' || b.category === beatCategory;
+                  const q = beatSearch.trim().toLowerCase();
+                  if (!q) return matchesCat;
+                  const hay = `${b.name} ${b.category || ''} ${(b.tags || []).join(' ')} ${b.filename}`.toLowerCase();
+                  return matchesCat && hay.includes(q);
+                });
+
+                return filteredBeats.length > 0 ? filteredBeats.map(beat => {
+                  const displayName = beat.name;
+                  return (
+                  <div key={beat.id} className="flex gap-2 w-full">
+                    <button
+                      onClick={(e) => togglePreview(beat, e)}
+                      className="p-3 font-display text-xl uppercase transition-all shrink-0 flex items-center justify-center"
+                      style={{
+                        border: `2px solid ${previewBeatId === beat.id ? 'var(--color-acid)' : 'var(--color-gray)'}`,
+                        color: previewBeatId === beat.id ? 'var(--color-acid)' : 'var(--color-offwhite)',
+                        backgroundColor: previewBeatId === beat.id ? 'rgba(245,230,0,0.08)' : 'transparent',
+                        width: '56px'
+                      }}
+                      onMouseEnter={e => {
+                        if (previewBeatId !== beat.id) (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-offwhite)';
+                      }}
+                      onMouseLeave={e => {
+                        if (previewBeatId !== beat.id) (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-gray)';
+                      }}
+                    >
+                      {previewBeatId === beat.id ? '⏸' : '▶'}
+                    </button>
+                    <button
+                      onClick={() => selectBeat(beat)}
+                      className="flex-1 text-left px-4 py-3 font-display uppercase transition-all flex justify-between items-center"
+                      style={{
+                        border: `2px solid ${selectedBeat?.id === beat.id ? 'var(--color-acid)' : 'var(--color-gray)'}`,
+                        color: selectedBeat?.id === beat.id ? 'var(--color-acid)' : 'var(--color-offwhite)',
+                        backgroundColor: selectedBeat?.id === beat.id ? 'rgba(245,230,0,0.08)' : 'transparent',
+                        overflow: 'hidden'
+                      }}
+                      onMouseEnter={e => {
+                        if (selectedBeat?.id !== beat.id) {
+                          (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-offwhite)';
+                        }
+                      }}
+                      onMouseLeave={e => {
+                        if (selectedBeat?.id !== beat.id) {
+                          (e.currentTarget as HTMLElement).style.borderColor = 'var(--color-gray)';
+                        }
+                      }}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="text-lg truncate" title={displayName}>{displayName}</div>
+                        {beat.category && (
+                          <div className="text-xs tracking-wider opacity-60">{beat.category}</div>
+                        )}
+                      </div>
+                      {selectedBeat?.id === beat.id && <span className="shrink-0 text-xl">✓</span>}
+                    </button>
+                  </div>
+                );
+                }) : (
+                  <div className="text-center py-8" style={{ color: 'var(--color-gray)' }}>
+                    <p className="font-display text-xl mb-4">NENHUM BEAT ENCONTRADO</p>
+                    <button
+                      onClick={() => { setShowBeatPicker(false); navigate('/beats'); }}
+                      className="font-display text-sm py-2 px-6"
+                      style={{ border: '2px solid var(--color-offwhite)', color: 'var(--color-offwhite)' }}
+                    >
+                      ABRIR BIBLIOTECA / IMPORTAR
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>
